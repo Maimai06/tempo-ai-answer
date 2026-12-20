@@ -34,6 +34,7 @@ type response struct {
 	JSON   *envelope `json:"json"`
 	URL    string    `json:"url"`
 	HTML   bool      `json:"html"`
+	Empty  bool      `json:"empty"`
 }
 type envelope struct {
 	Success bool            `json:"success"`
@@ -82,6 +83,11 @@ func requiresLogin(r response) bool {
 	return false
 }
 
+// sessionMissing 只用于用户状态接口；部分网关在会话失效时返回 HTTP 200 空正文。
+func sessionMissing(r response) bool {
+	return requiresLogin(r) || r.Status == 200 && (r.Empty || r.JSON != nil && r.JSON.Success && (len(r.JSON.Data) == 0 || string(r.JSON.Data) == "null"))
+}
+
 func (c *Client) fetch(ctx context.Context, path, method string, data url.Values) (response, error) {
 	u, e := url.Parse(c.BaseURL)
 	if e != nil {
@@ -101,7 +107,7 @@ func (c *Client) fetch(ctx context.Context, path, method string, data url.Values
 	if e != nil {
 		return response{}, e
 	}
-	js := `(async(a)=>{const opt={method:a.method,credentials:'include',headers:{'X-Requested-With':'XMLHttpRequest'}};if(a.method!=='GET'){opt.headers['Content-Type']='application/x-www-form-urlencoded; charset=UTF-8';opt.body=a.body}const r=await fetch(a.url,opt);const text=await r.text();let json=null;try{json=JSON.parse(text)}catch{}return {status:r.status,json,url:r.url,html:/^\s*<(?:!doctype|html)/i.test(text)}})(` + string(b) + `)`
+	js := `(async(a)=>{const opt={method:a.method,credentials:'include',cache:'no-store',headers:{'X-Requested-With':'XMLHttpRequest'}};if(a.method!=='GET'){opt.headers['Content-Type']='application/x-www-form-urlencoded; charset=UTF-8';opt.body=a.body}const r=await fetch(a.url,opt);const text=await r.text();let json=null;try{json=JSON.parse(text)}catch{}return {status:r.status,json,url:r.url,empty:text.trim().length===0,html:/^\s*<(?:!doctype|html)/i.test(text)}})(` + string(b) + `)`
 	var r response
 	e = c.Page.Eval(ctx, js, &r)
 	return r, e
@@ -137,23 +143,64 @@ func (c *Client) login(ctx context.Context) (core.User, error) {
 	if u, ok := c.current(ctx); ok {
 		return u, nil
 	}
-	credentials, _ := json.Marshal([]string{c.Username, c.Password})
-	js := `(a=>{const inputs=[...document.querySelectorAll('input.el-input__inner')];if(inputs.length<2)return false;for(let i=0;i<2;i++){const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(inputs[i],a[i]);inputs[i].dispatchEvent(new Event('input',{bubbles:true}));inputs[i].dispatchEvent(new Event('change',{bubbles:true}))}document.querySelector('button.login-button')?.click();return true})(` + string(credentials) + `)`
-	var filled bool
-	if e := c.Page.Eval(ctx, js, &filled); e != nil || !filled {
-		return core.User{}, errors.New("找不到登录表单，请检查平台页面或先手工登录")
+	// SPA 可保留已失效的用户缓存与课堂路由，必须明确进入登录页后再等表单。
+	loginURL, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return core.User{}, fmt.Errorf("平台登录地址无效: %w", err)
+	}
+	loginURL.Fragment, loginURL.RawFragment = "/login", ""
+	if err := c.Page.Navigate(ctx, loginURL.String()); err != nil {
+		return core.User{}, fmt.Errorf("打开平台登录页失败: %w", err)
+	}
+	for {
+		filled, err := c.submitLogin(ctx, false)
+		if err != nil {
+			return core.User{}, err
+		}
+		if filled {
+			break
+		}
+		if err := core.Wait(ctx, time.Second); err != nil {
+			return core.User{}, fmt.Errorf("等待平台登录表单超时或已取消: %w", err)
+		}
 	}
 	if c.Log != nil {
 		c.Log("正在登录；若有验证码，请在浏览器中完成")
 	}
+	lastSubmission, retries := time.Now(), 0
 	for {
-		if e := core.Wait(ctx, time.Second); e != nil {
-			return core.User{}, errors.New("平台登录超时或已取消")
+		if err := core.Wait(ctx, time.Second); err != nil {
+			return core.User{}, fmt.Errorf("平台登录超时或已取消: %w", err)
 		}
 		if u, ok := c.current(ctx); ok {
 			return u, nil
 		}
+		// 表单重建可能清空已填写内容；仅在没有验证提示且两个输入都为空时重填，最多两次。
+		if retries < 2 && time.Since(lastSubmission) >= 3*time.Second {
+			submitted, err := c.submitLogin(ctx, true)
+			if err != nil {
+				return core.User{}, err
+			}
+			if submitted {
+				retries++
+				lastSubmission = time.Now()
+				if c.Log != nil {
+					c.Log("登录页已重新加载，正在恢复自动填写")
+				}
+			}
+		}
 	}
+}
+
+// submitLogin 等待最新可见表单稳定后填写，onlyEmpty 防止覆盖人工输入或重复提交错误凭据。
+func (c *Client) submitLogin(ctx context.Context, onlyEmpty bool) (bool, error) {
+	credentials, _ := json.Marshal([]any{c.Username, c.Password, onlyEmpty})
+	js := `(async(a)=>{const visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0};const button=[...document.querySelectorAll('button.login-button')].filter(e=>visible(e)&&!e.disabled).at(-1);if(!button||document.readyState!=='complete')return false;const form=button.closest('form')||document;const inputs=[...form.querySelectorAll('input.el-input__inner')].filter(visible);const password=inputs.find(e=>e.type==='password'),account=inputs.find(e=>['text','email','tel'].includes(e.type)&&!/验证码|captcha/i.test(e.placeholder+' '+e.name));if(!account||!password)return false;if(a[2]&&(account.value||password.value||/验证码|captcha/i.test(document.body.innerText)||[...document.querySelectorAll('.el-message,.el-form-item__error')].some(visible)))return false;await new Promise(resolve=>setTimeout(resolve,500));if(!account.isConnected||!password.isConnected||!button.isConnected||[...document.querySelectorAll('button.login-button')].filter(e=>visible(e)&&!e.disabled).at(-1)!==button)return false;for(const [input,value] of [[account,a[0]],[password,a[1]]]){Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))}await new Promise(resolve=>setTimeout(resolve,0));if(!account.isConnected||!password.isConnected||account.value!==a[0]||password.value!==a[1]||button.disabled)return false;button.click();return true})(` + string(credentials) + `)`
+	var filled bool
+	if err := c.Page.Eval(ctx, js, &filled); err != nil {
+		return false, fmt.Errorf("读取平台登录表单失败: %w", err)
+	}
+	return filled, nil
 }
 
 // CheckSession 定时检查当前平台用户；只在用户态缺失或明确失效时重新登录。
@@ -170,10 +217,10 @@ func (c *Client) CheckSession(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("检查平台登录态失败: %w", err)
 	}
+	if sessionMissing(r) {
+		return c.relogin(ctx)
+	}
 	if r.Status == 200 && r.JSON != nil && r.JSON.Success {
-		if len(r.JSON.Data) == 0 || string(r.JSON.Data) == "null" {
-			return c.relogin(ctx)
-		}
 		var user core.User
 		if err := json.Unmarshal(r.JSON.Data, &user); err != nil {
 			return fmt.Errorf("平台登录态检查数据格式错误: %w", err)
@@ -182,9 +229,6 @@ func (c *Client) CheckSession(ctx context.Context) error {
 			return errors.New("平台登录态检查未返回有效用户")
 		}
 		return nil
-	}
-	if requiresLogin(r) || r.Status == 200 && r.JSON != nil && !r.JSON.Success {
-		return c.relogin(ctx)
 	}
 	return fmt.Errorf("平台登录态检查异常（HTTP %d）", r.Status)
 }
@@ -218,7 +262,16 @@ func (c *Client) API(ctx context.Context, path, method string, data url.Values, 
 			}
 			continue
 		}
-		if requiresLogin(r) && !relogged {
+		needsLogin := requiresLogin(r)
+		if !needsLogin && !relogged && r.Status == 200 && r.Empty {
+			// 业务请求空响应可能有其他原因，先确认用户状态，避免盲目重放写请求。
+			current, err := c.fetch(ctx, gateway+"/tt-common/user/current", "GET", nil)
+			if err != nil {
+				return fmt.Errorf("确认平台登录态失败: %w", err)
+			}
+			needsLogin = sessionMissing(current)
+		}
+		if needsLogin && !relogged {
 			relogged = true
 			if e = c.relogin(ctx); e != nil {
 				return e
@@ -392,7 +445,7 @@ func (c *Client) Evaluate(ctx context.Context, id string, codes []core.Code) (co
 		case "succeeded", "failed", "error":
 			return r, nil
 		}
-		if len(r.Trials) > 0 {
+		if r.Phase == "" && len(r.Trials) > 0 {
 			return r, nil
 		}
 		if e = core.Wait(ctx, 2*time.Second); e != nil {

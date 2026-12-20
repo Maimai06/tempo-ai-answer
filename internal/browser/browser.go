@@ -4,6 +4,7 @@ package browser
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -107,7 +109,7 @@ func Start(ctx context.Context, profile string, headless bool) (*Session, error)
 			chromedp.Flag("disable-backgrounding-occluded-windows", true),
 		)
 		alloc, ac := chromedp.NewExecAllocator(ctx, opts...)
-		tab, tc := chromedp.NewContext(alloc)
+		tab, tc := chromedp.NewContext(alloc, chromedp.WithErrorf(logBrowserError))
 		page := &Page{ctx: tab, cancel: tc}
 		probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 		e := page.Run(probe)
@@ -127,6 +129,16 @@ func Start(ctx context.Context, profile string, headless bool) (*Session, error)
 		ac()
 	}
 	return nil, fmt.Errorf("%d 个浏览器均启动失败，请检查 profile 是否被另一实例占用或运行 check", len(candidates))
+}
+
+// logBrowserError 忽略不影响节点树的顶层元素通知，其他 CDP 错误继续记录。
+func logBrowserError(format string, args ...any) {
+	if format == "unhandled node event %T" && len(args) == 1 {
+		if _, ok := args[0].(*dom.EventTopLayerElementsUpdated); ok {
+			return
+		}
+	}
+	log.Printf("ERROR: "+format, args...)
 }
 
 // Close 释放会话或标签页拥有的资源。

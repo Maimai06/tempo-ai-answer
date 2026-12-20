@@ -13,18 +13,19 @@ import (
 	"github.com/Maimai06/tempo-ai-answer/internal/core"
 )
 
-// Begin 识别平台的 Begin 注释边界。
-var Begin = regexp.MustCompile(`/\*{2,}\s*Begin\s*\*{2,}/`)
+// Begin 忽略大小写识别平台的 Begin 注释边界。
+var Begin = regexp.MustCompile(`(?i)/\*{2,}\s*Begin\s*\*{2,}/`)
 
-// End 识别平台的 End 注释边界。
-var End = regexp.MustCompile(`/\*{2,}\s*End\s*\*{2,}/`)
+// End 忽略大小写识别平台的 End 注释边界。
+var End = regexp.MustCompile(`(?i)/\*{2,}\s*End\s*\*{2,}/`)
 var fileMark = regexp.MustCompile(`(?m)^\s*===\s*FILE:\s*(\S+?)\s*===\s*$`)
 var fenceLine = regexp.MustCompile("(?m)^\\s*```\\w*\\s*$")
 var stripMark = regexp.MustCompile(`(?m)^\s*===\s*FILE:.*?===\s*$`)
 var full = regexp.MustCompile(`(?m)^\s*(?:package\s|(?:public\s+|final\s+|abstract\s+)*class\s+\w+)`)
 var public = regexp.MustCompile(`public\s+(?:final\s+|abstract\s+)?class\s+(\w+)`)
 var blocks = regexp.MustCompile("(?s)```(?:\\w+)?\\s*\n(.*?)```")
-var codeStart = regexp.MustCompile(`(?m)^\s*(?:package\s|import\s|public\s+class\s|class\s|/\*{2,}\s*Begin)`)
+var codeStart = regexp.MustCompile(`(?m)^\s*(?:package\s|import\s|public\s+class\s|class\s|/\*{2,}\s*(?i:Begin))`)
+var boundary = regexp.MustCompile(`(?i)/\*{2,}\s*(?:Begin|End)\s*\*{2,}/`)
 var noise = regexp.MustCompile(`^\s*(以上|这段|说明|解释|运行结果|输出如下|注意[:：])`)
 
 // Codable 判断文件列表是否包含支持的代码扩展名。
@@ -36,6 +37,24 @@ func Codable(codes []core.Code) bool {
 		}
 	}
 	return false
+}
+
+// EditableCodeIndexes 返回需要作答的代码文件，已有编辑边界时将无边界测试程序及数据文件作为只读参考。
+func EditableCodeIndexes(codes []core.Code) []int {
+	sources, regions := []int{}, []int{}
+	for i, code := range codes {
+		if !Codable([]core.Code{code}) {
+			continue
+		}
+		sources = append(sources, i)
+		if Begin.MatchString(code.Code) {
+			regions = append(regions, i)
+		}
+	}
+	if len(regions) > 0 {
+		return regions
+	}
+	return sources
 }
 
 // Extract 提取最长代码块并去掉页面工具栏噪声，片段先去公共缩进。
@@ -61,7 +80,7 @@ func Extract(answer string) string {
 		}
 		code = strings.Trim(strings.Join(lines, "\n"), "\r\n")
 	}
-	if m := codeStart.FindStringIndex(code); m != nil && m[0] > 0 {
+	if m := codeStart.FindStringIndex(code); len(b) == 0 && m != nil && m[0] > 0 {
 		code = code[m[0]:]
 	}
 	if !full.MatchString(code) {
@@ -190,22 +209,44 @@ func Complete(answer string, n int) bool {
 		if len(files) < n {
 			return false
 		}
-		for _, s := range files {
-			if !strings.HasSuffix(strings.TrimSpace(s), "}") {
+		for name, s := range files {
+			if path.Ext(name) != "" && !Codable([]core.Code{{Path: name}}) {
+				continue
+			}
+			if !Complete(s, 1) {
 				return false
 			}
 		}
 		return true
 	}
 	tail := strings.TrimSpace(answer)
-	if strings.Contains(answer, "Begin") && !strings.Contains(answer, "End") {
+	// 编辑区可能包住整个类，也可能嵌套；所有边界必须配对，末尾边界注释不属于代码残缺。
+	depth := 0
+	for _, mark := range boundary.FindAllString(answer, -1) {
+		if Begin.MatchString(mark) {
+			depth++
+		} else {
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	if depth != 0 {
 		return false
 	}
+	for {
+		marks := boundary.FindAllStringIndex(tail, -1)
+		if len(marks) == 0 || marks[len(marks)-1][1] != len(tail) {
+			break
+		}
+		tail = strings.TrimSpace(tail[:marks[len(marks)-1][0]])
+	}
+	end := End.FindStringIndex(answer)
 	if strings.HasSuffix(tail, "}") || strings.HasSuffix(tail, "```") {
 		return true
 	}
-	i := strings.LastIndex(answer, "End")
-	return i >= 0 && strings.Contains(answer[i:], "}")
+	return end != nil && strings.Contains(answer[end[1]:], "}")
 }
 
 // Repr 对齐 Python 字符串 repr，反馈中精确保留不可见字符。
@@ -322,10 +363,24 @@ func Letters(letters, typ string) string {
 
 // Summarize 整理可见测试用例及逐字符反馈。
 func Summarize(r core.Result) (bool, string) {
-	lines := []string{}
+	lines, hints := []string{}, []string{}
+	seenHints := map[string]bool{}
+	hiddenFailed, visibleFailed := 0, 0
 	for _, t := range r.Trials {
 		if t.Visible != nil && !*t.Visible {
+			if !t.Passed {
+				hiddenFailed++
+			}
 			continue
+		}
+		if !t.Passed {
+			visibleFailed++
+			for _, hint := range outputHints(t.Expected, t.Actual) {
+				if !seenHints[hint] && len(hints) < 8 {
+					hints = append(hints, hint)
+					seenHints[hint] = true
+				}
+			}
 		}
 		flag := "✗"
 		if t.Passed {
@@ -338,12 +393,20 @@ func Summarize(r core.Result) (bool, string) {
 			}
 		}
 	}
+	if !r.Passed && hiddenFailed > 0 {
+		lines = append(lines, fmt.Sprintf("另有 %d 个隐藏用例未通过，平台未公开其输入输出；请检查题目要求与边界情况。", hiddenFailed))
+	} else if !r.Passed && visibleFailed == 0 && len(lines) > 0 {
+		lines = append(lines, "可见用例通过，但平台整体评测仍未通过；请检查平台返回的其他判定条件。")
+	}
 	if !r.Passed && len(lines) == 0 {
 		msg := r.Message
 		if msg == "" {
 			msg = r.Phase
 		}
 		lines = append(lines, msg)
+	}
+	if len(hints) > 0 {
+		lines = append([]string{"【输出差异诊断】\n" + strings.Join(hints, "\n")}, lines...)
 	}
 	return r.Passed, strings.Join(lines, "\n")
 }

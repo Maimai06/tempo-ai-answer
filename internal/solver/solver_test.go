@@ -67,9 +67,13 @@ func TestRetryOriginalSnapshot(t *testing.T) {
 		t.Fatal(ok, err, p.writes)
 	}
 	for _, prompt := range a.prompts {
-		if !strings.Contains(prompt, "ORIGINAL") || strings.Contains(prompt, "first();") || strings.Contains(prompt, "platform mutated") {
+		framework := strings.Split(prompt, "【上次提交未通过，请修正】")[0]
+		if !strings.Contains(framework, "ORIGINAL") || strings.Contains(framework, "first();") || strings.Contains(prompt, "platform mutated") {
 			t.Fatal(prompt)
 		}
+	}
+	if !strings.Contains(a.prompts[1], "【上次实际提交，仅用于定位错误】") || !strings.Contains(a.prompts[1], "first();") {
+		t.Fatal("retry lacks the submitted code")
 	}
 	if !strings.Contains(p.submitted[1][0].Code, "second();") || !strings.Contains(p.step.Info.Codes[0].Code, "ORIGINAL") {
 		t.Fatal(p)
@@ -82,6 +86,25 @@ func TestFinalAIResponseDoesNotWaitForStreaming(t *testing.T) {
 	_, err := engine.complete(context.Background(), "class A {", 1)
 	if err == nil || err.Error() != "AI 回复尚未完整，未提交" {
 		t.Fatalf("incomplete final response error = %v", err)
+	}
+}
+
+func TestFinalAPIAnswerWithLowercaseEndBoundary(t *testing.T) {
+	step := codeStep()
+	step.Info.Codes[0].Code = strings.ReplaceAll(step.Info.Codes[0].Code, "End", "end")
+	answer := "```java\n" + strings.ReplaceAll(step.Info.Codes[0].Code, "ORIGINAL", "System.out.println(1);") + "\n```"
+	for _, dry := range []bool{false, true} {
+		platform := &fakePlatform{step: step, passAt: 1}
+		provider := finalFakeAI{fakeAI: &fakeAI{answers: []string{answer}}}
+		engine := Engine{Platform: platform, AI: provider, DryRun: dry}
+		ok, err := engine.Solve(context.Background(), "one", 1)
+		wantWrites := 1
+		if dry {
+			wantWrites = 0
+		}
+		if !ok || err != nil || platform.writes != wantWrites || len(provider.prompts) != 1 {
+			t.Fatalf("dry=%t: ok=%t, error=%v, writes=%d, requests=%d", dry, ok, err, platform.writes, len(provider.prompts))
+		}
 	}
 }
 

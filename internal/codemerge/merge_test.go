@@ -84,8 +84,40 @@ func TestMergeAndPaths(t *testing.T) {
 		t.Fatal("codable")
 	}
 }
+func TestBoundaryCommentCaseVariants(t *testing.T) {
+	for _, tc := range []struct{ begin, end string }{
+		{"Begin", "End"}, {"Begin", "end"}, {"begin", "end"}, {"BeGiN", "eNd"},
+	} {
+		t.Run(tc.begin+"/"+tc.end, func(t *testing.T) {
+			begin, end := "/*****"+tc.begin+"*****/", "/*****"+tc.end+"*****/"
+			frame := "package step2;\nclass ForPractice2 {\n" + begin + "\nold();\n" + end + "\n}"
+			answer := "```java\n" + strings.ReplaceAll(frame, "old();", "print();") + "\n```"
+			if !Complete(answer, 1) {
+				t.Fatal("complete answer rejected:", answer)
+			}
+			for _, snippet := range []string{"print();", begin + "\nprint();\n" + end} {
+				got := Merge(frame, snippet)
+				want := "package step2;\nclass ForPractice2 {\n" + begin + "\n    print();\n" + end + "\n}"
+				if got != want {
+					t.Fatalf("merged code = %q, want %q", got, want)
+				}
+			}
+			incomplete := "```java\nclass A {\n" + begin + "\nprint();\n}\n```"
+			if Complete(incomplete, 1) {
+				t.Fatal("answer missing its end boundary was accepted")
+			}
+		})
+	}
+}
+
+func TestCompleteDoesNotTreatIdentifierAsBoundary(t *testing.T) {
+	if !Complete("class BeginExample {}", 1) {
+		t.Fatal("an identifier is not a Begin boundary comment")
+	}
+}
+
 func TestCompleteAndAnswers(t *testing.T) {
-	for _, s := range []string{"class A {}", "```java\nx\n```", "Begin End } blah"} {
+	for _, s := range []string{"class A {}", "```java\nx\n```", "/*****Begin*****/ /*****End*****/ } blah"} {
 		if !Complete(s, 1) {
 			t.Fatal(s)
 		}

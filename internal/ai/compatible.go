@@ -86,6 +86,7 @@ func (*Compatible) ResponsesAreFinal() bool { return true }
 
 // Ask 发送独立题目请求并返回第一条完成结果。
 func (p *Compatible) Ask(ctx context.Context, prompt string, _ int) (string, error) {
+	p.latest = ""
 	body, err := json.Marshal(struct {
 		Model    string `json:"model"`
 		Messages []struct {
@@ -115,7 +116,7 @@ func (p *Compatible) Ask(ctx context.Context, prompt string, _ int) (string, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("AI API 返回 HTTP %d", resp.StatusCode)
+		return "", &apiStatusError{status: resp.StatusCode, after: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseSize+1))
 	if err != nil {
@@ -126,13 +127,17 @@ func (p *Compatible) Ask(ctx context.Context, prompt string, _ int) (string, err
 	}
 	var result struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return "", fmt.Errorf("AI API 响应格式无效: %w", err)
+	}
+	if len(result.Choices) > 0 && result.Choices[0].FinishReason == "length" {
+		return "", errors.New("AI API 回复达到输出上限，内容被截断，未提交")
 	}
 	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
 		return "", errors.New("AI API 未返回答案内容")

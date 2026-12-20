@@ -129,6 +129,15 @@
 - 登录检查异常出现在上述作答之后，随后重登成功；它与本次已定位的编译、隐藏用例及数据库认证错误分别处理，未据此宣称所有登录异常都已消失。
 - TEMPO_BROWSER_TEST=0 bash scripts/check.sh 通过，包含格式、模块校验、vet、race、覆盖率门槛与构建；本轮不新开、切换或聚焦 Chrome。新开发包为 dev-automatic-repair；当前旧进程保持运行，替换磁盘文件后仍需重启才使用新代码。源码未提交或推送。
 
+## tag 自动创建 CNB Release（2026-12-21）
+
+- 旧 tag_push 复用普通构建，cnbcool/attachments 显式指向 commit 且保留 14 天，没有 git:release 阶段。因此推送 rc.2 只完成标签和临时附件流程，并不创建 Release。
+- tag_push 改为独立发布流程：检查与交叉构建、tag/产物校验、准备预发布记录、五文件永久上传、完成说明及状态、Git refs 镜像。普通 push 和 PR 不创建 Release。
+- 仅接受 v 开头的 SemVer annotated tag，说明来自 CNB_TAG_MESSAGE；rc 等预发布不标为最新正式版。重跑使用 overlying 叠加更新，防止删除原附件；按 tag 加锁。
+- Go 发布校验工具不联网、不直接创建 Release；拒绝脏工作区、tag/提交不一致、混版或缺失 ZIP、manifest 错误、配置文件及校验和不一致。
+- 本地 YAML 契约、发布门禁回归与完整 TEMPO_BROWSER_TEST=0 bash scripts/check.sh 通过。独立本机测试仓库的四平台真实构建包通过新增校验；真实 CNB 发布结果必须在推送后单独核验。
+- rc.2 标签不移动；新配置随 rc.3 发布。GitHub 仍只做源码分支与 tag 镜像，Release 与附件不在同步范围。
+
 ## v1 行为对照
 
 `testdata/v1-parity.json` 是从 `python-v1` 归档版本的纯函数冻结得到的 28 条对照数据，覆盖原样提示词、HTML 转文本、字母答案解析、代码提取和逐字符 diff。Go 测试直接使用 JSON，不依赖 Python 或真实服务；来源与摘要见 [testdata/README.md](../testdata/README.md)。

@@ -83,8 +83,8 @@ TEMPO_BROWSER_TEST=1 bash scripts/check.sh
 go run ./tools/build
 ```
 
-支持交叉构建 Windows amd64、macOS amd64/arm64、Linux amd64；ZIP 和 SHA256SUMS 输出到 `artifacts/release/`。macOS / Linux 文件若经过不保留执行权限的解压工具处理，需恢复执行权限；优先使用系统解压工具。macOS 签名与公证另行验收。
+支持交叉构建 Windows amd64、macOS amd64/arm64、Linux amd64；ZIP 和 SHA256SUMS 输出到 `artifacts/release/`。版本 tag 通过检查和产物校验后，自动创建 CNB Release 并永久上传四平台 ZIP 与 SHA256SUMS；`rc` 等预发布标签不会标为最新正式版本。普通分支附件仍保留 14 天。macOS / Linux 文件若经过不保留执行权限的解压工具处理，需恢复执行权限；优先使用系统解压工具。macOS 签名与公证另行验收。
 
-[v2.0.0-rc.2 更新说明](docs/releases/v2.0.0-rc.2.md) · [流水线设计与密钥配置](docs/CI.md) · [迁移与验收记录](docs/MIGRATION.md) · [PRD](docs/PRD.md) · [开发规范](agent.md)
+[v2.0.0-rc.3 发布流程修复](docs/releases/v2.0.0-rc.3.md) · [v2.0.0-rc.2 更新说明](docs/releases/v2.0.0-rc.2.md) · [流水线设计与密钥配置](docs/CI.md) · [迁移与验收记录](docs/MIGRATION.md) · [PRD](docs/PRD.md) · [开发规范](agent.md)
 
 CNB 为主仓库。测试与构建通过后，源仓库的 push/tag 流水线把全部分支与标签同步至 [GitHub 镜像](https://github.com/Maimai06/tempo-ai-answer)。GitHub 的分支和标签以 CNB 为准，不在 GitHub 独立提交。同步不迁移 Issue、PR 或 Release。

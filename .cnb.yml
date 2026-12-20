@@ -3,14 +3,16 @@ main:
   push:
     - &verified-build
       name: test-build-sync
-      docker:
+      docker: &go-environment
         image: golang:1.26.10-bookworm
-      env:
+      env: &go-environment-variables
         GOPROXY: https://goproxy.cn,direct
       stages:
-        - name: 测试与静态检查
+        - &quality-checks
+          name: 测试与静态检查
           script: bash scripts/check.sh
-        - name: 四平台交叉构建
+        - &build-packages
+          name: 四平台交叉构建
           script: go run ./tools/build
         - &save-artifacts
           name: 保留构建附件
@@ -21,7 +23,8 @@ main:
               - artifacts/release/*
               - artifacts/coverage.out
             ttl: 14
-        - name: GitHub 整仓同步
+        - &mirror-source
+          name: GitHub 整仓同步
           imports: https://cnb.cool/wuyin.keji/MM/api-token-key/-/blob/main/env.github.yml
           script: |
             if [ "$CNB_IS_TAG" = "true" ]; then
@@ -46,7 +49,47 @@ $:
   push:
     - *verified-build
   tag_push:
-    - *verified-build
+    - name: publish-release
+      docker: *go-environment
+      env: *go-environment-variables
+      lock:
+        key: tempo-release-$CNB_BRANCH
+        wait: true
+      stages:
+        - *quality-checks
+        - *build-packages
+        - name: 校验发布文件并准备说明
+          script: go run ./tools/release
+        # 先准备 Release 才能上传附件；重跑更新原记录，不删除已上传文件。
+        - name: 准备 CNB Release
+          type: git:release
+          options:
+            tag: $CNB_BRANCH
+            title: $CNB_BRANCH
+            overlying: true
+            preRelease: true
+            latest: false
+            description: 发布文件已校验，正在上传四平台 ZIP 和 SHA256SUMS；上传成功后更新完整说明与发布状态。
+        - name: 上传 Release 下载文件
+          image: cnbcool/attachments:latest
+          settings:
+            tag: $CNB_BRANCH
+            ttl: 0
+            attachments:
+              - artifacts/release/tempo-ai-answer-${CNB_BRANCH}-windows-amd64-executable-only.zip
+              - artifacts/release/tempo-ai-answer-${CNB_BRANCH}-darwin-amd64-executable-only.zip
+              - artifacts/release/tempo-ai-answer-${CNB_BRANCH}-darwin-arm64-executable-only.zip
+              - artifacts/release/tempo-ai-answer-${CNB_BRANCH}-linux-amd64-executable-only.zip
+              - artifacts/release/SHA256SUMS
+        - name: 完成 CNB Release
+          type: git:release
+          optionsFrom: artifacts/release-metadata/OPTIONS.json
+          options:
+            tag: $CNB_BRANCH
+            title: $CNB_BRANCH
+            overlying: true
+            descriptionFromFile: artifacts/release-metadata/NOTES.md
+        - *mirror-source
   vscode:
     - docker:
         image: docker.cnb.cool/wuyin.keji/dockerenv/default-code-env

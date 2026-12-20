@@ -112,13 +112,21 @@ func (l *Logger) Redact(s string) string {
 	return sensitive.ReplaceAllString(s, "$1$2[已隐藏]")
 }
 
-// Consume 仅记录日志与异常事件，不将回答全文写入日志。
+// Consume 记录日志、异常及评测失败的反馈，不将回答全文写入日志。
 func (l *Logger) Consume(e core.Event) {
 	switch e.Kind {
 	case "log":
 		l.Log.Info(e.Text)
 	case "warn", "error":
 		l.Log.Warn(e.Text)
+	case "result":
+		if e.Passed != nil && !*e.Passed {
+			message := "评测未通过，请查看面板中的评测反馈"
+			if e.Step != nil && e.Step.Title != "" {
+				message = fmt.Sprintf("「%s」第 %d 次评测未通过，请查看面板中的评测反馈", e.Step.Title, e.Attempt)
+			}
+			l.Log.Warn(message, "attempt", e.Attempt, "detail", e.Text)
+		}
 	}
 }
 

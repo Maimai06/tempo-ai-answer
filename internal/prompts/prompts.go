@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Maimai06/tempo-ai-answer/internal/codemerge"
 	"github.com/Maimai06/tempo-ai-answer/internal/core"
 )
 
@@ -15,9 +16,14 @@ var breaks = regexp.MustCompile(`(?i)<br\s*/?>|</(?:p|div|pre)\s*>`)
 var tags = regexp.MustCompile(`<[^>]+>`)
 var spaces = regexp.MustCompile(`[ \t]+\n`)
 var newlines = regexp.MustCompile(`\n{3,}`)
+var rawCode = regexp.MustCompile(`(?is)<xmp\b[^>]*>(.*?)</xmp\s*>`)
 
-// HTMLText 去掉题干 HTML，并保留代码与段落换行。
+// HTMLText 去掉题干 HTML，保留 xmp 原始代码中的比较符与泛型及段落换行。
 func HTMLText(s string) string {
+	// 平台用 xmp 包裹未经 HTML 转义的 Java，须先保护原文再清理外围标签。
+	s = rawCode.ReplaceAllStringFunc(s, func(block string) string {
+		return html.EscapeString(rawCode.FindStringSubmatch(block)[1])
+	})
 	s = breaks.ReplaceAllString(s, "\n")
 	s = tags.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)
@@ -62,17 +68,23 @@ func Code(snapshot core.Snapshot, feedback string, seq int) string {
 	if seq > 0 {
 		head = fmt.Sprintf("（本次连续对话的第 %d 题）", seq) + head
 	}
-	desc := []rune(strings.TrimSpace(images.ReplaceAllString(s.Description, "")))
-	if len(desc) > 6000 {
-		desc = desc[:6000]
+	desc := compactDescription(strings.TrimSpace(images.ReplaceAllString(s.Description, "")))
+	p := []string{head, "", "【课程】" + s.Course, "【关卡】" + s.Title, "", "【题目说明】", desc, ""}
+	editable := codemerge.EditableCodeIndexes(s.Info.Codes)
+	targets := map[int]bool{}
+	for _, i := range editable {
+		targets[i] = true
 	}
-	p := []string{head, "", "【课程】" + s.Course, "【关卡】" + s.Title, "", "【题目说明】", string(desc), ""}
-	for _, c := range s.Info.Codes {
-		p = append(p, "【待补全代码："+c.Path+"】", "```java", c.Code, "```", "")
+	for i, c := range s.Info.Codes {
+		if targets[i] {
+			p = append(p, "【待补全代码："+c.Path+"】", "```java", c.Code, "```", "")
+		} else {
+			p = append(p, "【参考文件（保持原样）："+c.Path+"】", "```text", c.Code, "```", "")
+		}
 	}
 	visible := []core.Trial{}
 	for _, t := range s.Trials {
-		if t.Expected != "" {
+		if (t.Visible == nil || *t.Visible) && t.Expected != "" {
 			visible = append(visible, t)
 		}
 	}
@@ -92,10 +104,10 @@ func Code(snapshot core.Snapshot, feedback string, seq int) string {
 		}
 		p = append(p, "")
 	}
-	if len(s.Info.Codes) > 1 {
-		p = append(p, fmt.Sprintf("【输出要求】本关有 %d 个文件，请分别输出每个文件的完整内容。", len(s.Info.Codes)), "格式严格如下（每个文件一段，路径必须与下面完全一致，不要用 ``` 包裹）：")
-		for _, c := range s.Info.Codes {
-			p = append(p, "===FILE: "+c.Path+"===", "（这里放该文件的完整代码）", "")
+	if len(editable) > 1 {
+		p = append(p, fmt.Sprintf("【输出要求】本关有 %d 个文件，请分别输出每个文件的完整内容。", len(editable)), "格式严格如下（每个文件一段，路径必须与下面完全一致，不要用 ``` 包裹）：")
+		for _, i := range editable {
+			p = append(p, "===FILE: "+s.Info.Codes[i].Path+"===", "（这里放该文件的完整代码）", "")
 		}
 		p = append(p, shared...)
 		p = append(p, "4. 每个文件的 public class 名必须与文件名一致。")
@@ -104,8 +116,29 @@ func Code(snapshot core.Snapshot, feedback string, seq int) string {
 		p = append(p, shared...)
 		p = append(p, "4. 只用一个 ```java 代码块输出最终代码。")
 	}
+	for _, i := range editable {
+		c := s.Info.Codes[i]
+		if strings.HasSuffix(strings.ToLower(c.Path), ".java") {
+			if issue := codemerge.JavaStructureIssue(c.Code); issue != "" {
+				p = append(p, "【已有代码结构损坏，优先修复】"+c.Path+"："+issue,
+					"上述保存代码本身已不能编译。本次允许对 Begin/End 外导致该结构错误的括号作最小修复；这条优先于上面的默认保留规则。保留 package、导入、测试入口与公共接口，不得把全部实现仅塞进第一个编辑区。请输出修复后的完整文件。")
+			}
+		}
+	}
+	if len(editable) < len(s.Info.Codes) {
+		p = append(p, "只输出待补全代码文件。参考文件及其中的测试入口、输出逻辑、数据必须保持原样，不要重复实现测试程序已经完成的打印。")
+	}
 	if feedback != "" {
 		p = append(p, "", "【上次提交未通过，请修正】", feedback)
 	}
 	return strings.Join(p, "\n")
+}
+
+// WithPreviousSubmission 将评测反馈与实际提交对应，原始框架仍由快照独立生成。
+func WithPreviousSubmission(feedback, previous string) string {
+	if previous == "" {
+		return feedback
+	}
+	previous = boundedReply(previous)
+	return feedback + "\n\n【上次实际提交，仅用于定位错误】\n" + previous + "\n请结合以上实际提交修正错误；本轮仍须按原始待补全代码及文件范围输出。"
 }

@@ -110,3 +110,23 @@ func TestFriendlyFailureShowsAdviceAndLogLocation(t *testing.T) {
 		}
 	}
 }
+
+func TestAIFailuresHaveAppropriateAdvice(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{"AI 回复尚未完整，未提交", "AI 回复不完整"},
+		{"AI API 返回 HTTP 401", "密钥"},
+		{"AI API 返回 HTTP 429", "频繁"},
+		{"AI API 请求失败: timeout", "API"},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			message := describeFailure(errors.New(tc.message))
+			text := message.title + "。" + message.hint
+			if !strings.Contains(text, tc.want) {
+				t.Fatalf("advice = %q, want %q", text, tc.want)
+			}
+			if strings.Contains(text, "DeepSeek") || strings.Contains(text, "先选 1") || strings.Contains(text, "校园网") {
+				t.Fatalf("unrelated login/network advice: %s", text)
+			}
+		})
+	}
+}

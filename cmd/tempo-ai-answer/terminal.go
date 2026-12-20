@@ -173,6 +173,20 @@ func describeFailure(err error) failureMessage {
 		return failureMessage{"操作已停止", "可以重新启动软件并选择需要的功能。"}
 	case strings.Contains(text, "数据格式错误"):
 		return failureMessage{"暂时无法读取平台数据", "请使用最新版本重试；仍失败时，把下方日志中的错误信息反馈给开发者。"}
+	case strings.Contains(text, "ai 回复") && strings.Contains(text, "相同"):
+		return failureMessage{"AI 重复了已失败的答案", "已跳过重复评测。请查看具体输出差异，稍后重试或更换模型。"}
+	case strings.Contains(text, "ai 回复") && strings.Contains(text, "完整"):
+		return failureMessage{"AI 回复不完整", "本关未提交。请查看面板中的 AI 回复，重试或更换模型；仍失败时请提供日志。"}
+	case strings.Contains(text, "ai api") && strings.Contains(text, "截断"):
+		return failureMessage{"AI 回复被截断", "本关未提交。请检查接口的输出上限，或使用支持更长输出的模型。"}
+	case strings.Contains(text, "ai api") && (strings.Contains(text, "http 502") || strings.Contains(text, "http 503") || strings.Contains(text, "http 504")):
+		return failureMessage{"AI 服务暂时不可用", "接口已重试但仍未恢复，请稍后再运行。"}
+	case strings.Contains(text, "ai api") && (strings.Contains(text, "http 401") || strings.Contains(text, "http 403")):
+		return failureMessage{"AI API 认证未通过", "请检查配置中的 API 密钥及模型访问权限，再运行 ai-test 验证接口。"}
+	case strings.Contains(text, "ai api") && strings.Contains(text, "http 429"):
+		return failureMessage{"AI 请求过于频繁", "请稍后重试，并检查 API 服务的配额和并发限制。"}
+	case strings.Contains(text, "ai api"):
+		return failureMessage{"AI API 调用失败", "请检查配置中的 AI API 地址、模型、密钥和接口连接，再运行 ai-test 验证。"}
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(text, "err_connection"), strings.Contains(text, "failed to fetch"), strings.Contains(text, "err_name_not_resolved"), strings.Contains(text, "timeout"), strings.Contains(text, "超时"):
 		return failureMessage{"连接未成功", "请确认已接入校园网，并在浏览器中检查平台和 DeepSeek 是否能打开，再重试。"}
 	case errors.As(err, &stepErr):

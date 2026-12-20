@@ -68,14 +68,30 @@ type QuestionInfo struct {
 
 // Step 为单关完整原始题目。
 type Step struct {
-	ID          ID           `json:"courseStepId"`
-	Title       string       `json:"title"`
-	Course      string       `json:"courseName"`
-	Description string       `json:"description"`
-	Type        string       `json:"questionType"`
-	TypeName    string       `json:"questionTypeName"`
-	Info        QuestionInfo `json:"questionInfo"`
-	Trials      []Trial      `json:"trialSetList"`
+	ID              ID           `json:"courseStepId"`
+	CourseID        ID           `json:"courseId,omitempty"`
+	Passed          bool         `json:"passFlag,omitempty"`
+	EvaluationTimes int          `json:"evaluationTimes,omitempty"`
+	Title           string       `json:"title"`
+	Course          string       `json:"courseName"`
+	Description     string       `json:"description"`
+	Type            string       `json:"questionType"`
+	TypeName        string       `json:"questionTypeName"`
+	Info            QuestionInfo `json:"questionInfo"`
+	Trials          []Trial      `json:"trialSetList"`
+}
+
+// HasEvaluationFeedback 区分已评测记录和初始为 false、但尚未运行的隐藏用例。
+func (s Step) HasEvaluationFeedback() bool {
+	if s.EvaluationTimes > 0 {
+		return true
+	}
+	for _, trial := range s.Trials {
+		if trial.Actual != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Snapshot 隐藏原始数据，所有读出均深拷贝，杜绝重试污染。
@@ -204,6 +220,11 @@ type Platform interface {
 	GetStep(context.Context, string) (Step, error)
 	Evaluate(context.Context, string, []Code) (Result, error)
 	EvaluateSelect(context.Context, string, []Choice) (Result, error)
+}
+
+// CodeEnvironmentProvider 可选地使用同实验已通过参考修复已确认的环境配置，不执行写操作。
+type CodeEnvironmentProvider interface {
+	RepairCodeEnvironment(context.Context, Step) (Step, string, error)
 }
 
 // AIProvider 隔离网页版实现与 Demo；所有长操作均响应取消。

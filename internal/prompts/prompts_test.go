@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Maimai06/tempo-ai-answer/internal/codemerge"
 	"github.com/Maimai06/tempo-ai-answer/internal/core"
 )
 
@@ -28,6 +29,10 @@ func TestV1Parity(t *testing.T) {
 		var got string
 		switch f.Kind {
 		case "prompt":
+			// v1 的参考文件全部输出规则已修复，此场景由文件范围回归独立验证。
+			if len(codemerge.EditableCodeIndexes(f.Step.Info.Codes)) < len(f.Step.Info.Codes) {
+				continue
+			}
 			got = Code(core.NewSnapshot(f.Step), f.Feedback, f.Seq)
 		case "select":
 			got = Select(f.Items, f.Feedback)
